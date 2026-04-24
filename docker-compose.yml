@@ -74,7 +74,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      DB_HOST: db
+      DB_HOST: ${{ vars.DB_HOST }}
       DB_PORT: 3306
       DB_USER: ${MYSQL_USER}
       DB_PASSWORD: ${MYSQL_PASSWORD}
