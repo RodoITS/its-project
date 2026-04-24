@@ -1,0 +1,28 @@
+# -----------------------------------------------------------------------------
+# Config dinamica Traefik: middleware riutilizzabili (referenziati via @file)
+# -----------------------------------------------------------------------------
+http:
+  middlewares:
+
+    # Security headers consigliati (OWASP)
+    secure-headers:
+      headers:
+        frameDeny: true
+        contentTypeNosniff: true
+        browserXssFilter: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        customResponseHeaders:
+          X-Powered-By: ""
+          Server: ""
+
+    # Compressione (Brotli / gzip automatici su v3)
+    compress:
+      compress: {}
+
+    # Rate limiting: 100 req/s con burst di 50
+    ratelimit:
+      rateLimit:
+        average: 100
+        burst: 50

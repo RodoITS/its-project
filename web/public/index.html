@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http://its-api.traefik.me">
+  <title>ITS Project &mdash; Demo Stack</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>ITS Project</h1>
+    <p class="subtitle">Traefik + Node.js + MySQL + Adminer</p>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Stato API</h2>
+      <p id="api-status" class="status">…</p>
+    </section>
+
+    <section class="card">
+      <h2>Items</h2>
+      <form id="new-item-form">
+        <input type="text" id="new-item-name" placeholder="Nome item" required maxlength="100" />
+        <button type="submit">Aggiungi</button>
+      </form>
+      <ul id="items-list">Caricamento…</ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      <a href="http://its-api.traefik.me/health">API health</a> &middot;
+      <a href="http://its-db.traefik.me">Adminer</a> &middot;
+      <a href="http://localhost:8080">Traefik dashboard</a>
+    </p>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
