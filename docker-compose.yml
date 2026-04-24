@@ -1,30 +1,153 @@
-name: Build and push API image
+name: its-project
 
-on:
-  push:
-    branches: [main]
+networks:
+  edge:
+    name: its-edge
+  internal:
+    name: its-internal
+    internal: true
 
-jobs:
-  docker-build-publish:
-    name: Build and push API image
-    runs-on: ubuntu-latest
+volumes:
+  mysql_data:
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+services:
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+  traefik:
+    image: traefik:v3.6
+    container_name: its-traefik
+    restart: unless-stopped
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=its-edge"
+      - "--providers.file.filename=/etc/traefik/dynamic.yml"
+      - "--entrypoints.web.address=:80"
+      - "--api.dashboard=true"
+      - "--api.insecure=true"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    networks:
+      - edge
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    image: ${DOCKERHUB_USER:-local}/its-web:${TAG:-latest}
+    container_name: its-web
+    restart: unless-stopped
+    networks:
+      - edge
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=its-edge"
+      - "traefik.http.routers.web.rule=Host(`its-web.traefik.me`)"
+      - "traefik.http.routers.web.entrypoints=web"
+      - "traefik.http.services.web.loadbalancer.server.port=8080"
+      - "traefik.http.routers.web.middlewares=secure-headers@file,compress@file"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./API
-          push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/its-api:latestgit add .
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    image: ${DOCKERHUB_USER:-local}/its-api:${TAG:-latest}
+    container_name: its-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ${MYSQL_USER}
+      DB_PASSWORD: ${MYSQL_PASSWORD}
+      DB_NAME: ${MYSQL_DATABASE}
+      DB_CONNECT_RETRIES: "30"
+      DB_CONNECT_DELAY_MS: "2000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=its-edge"
+      - "traefik.http.routers.api.rule=Host(`its-api.traefik.me`)"
+      - "traefik.http.routers.api.entrypoints=web"
+      - "traefik.http.services.api.loadbalancer.server.port=3000"
+      - "traefik.http.routers.api.middlewares=secure-headers@file,compress@file,ratelimit@file"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  db:
+    image: mysql:8.4
+    container_name: its-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_unicode_ci"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  adminer:
+    image: adminer:4.8.1-standalone
+    container_name: its-adminer
+    restart: unless-stopped
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+      ADMINER_DESIGN: dracula
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=its-edge"
+      - "traefik.http.routers.adminer.rule=Host(`its-db.traefik.me`)"
+      - "traefik.http.routers.adminer.entrypoints=web"
+      - "traefik.http.services.adminer.loadbalancer.server.port=8080"
+      - "traefik.http.routers.adminer.middlewares=secure-headers@file"
+    healthcheck:
+      test: ["CMD-SHELL", "php -r \"exit(@fsockopen('127.0.0.1',8080)?0:1);\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

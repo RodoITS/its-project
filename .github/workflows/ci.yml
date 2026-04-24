@@ -1,32 +1,14 @@
-name: CI
+name: Build and push API image
 
 on:
   push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-env:
-  # Credenziali di test (solo per il job CI, non riusate in prod)
-  MYSQL_ROOT_PASSWORD: ci-root-password
-  MYSQL_DATABASE: itsdb
-  MYSQL_USER: itsuser
-  MYSQL_PASSWORD: ci-user-password
-  DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME || 'local' }}
-  TAG: ${{ github.sha }}
+    branches: [main]
 
 jobs:
-
-  # ---------------------------------------------------------------------------
-  # 1. Build + test dello stack (route realmente raggiunte)
-  # ---------------------------------------------------------------------------
-  build-and-test:
-    name: Build & test stack
+  docker-build-publish:
+    name: Build and push API image
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,142 +16,33 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Prepare .env
-        run: |
-          cat > .env <<EOF
-          MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
-          MYSQL_DATABASE=${MYSQL_DATABASE}
-          MYSQL_USER=${MYSQL_USER}
-          MYSQL_PASSWORD=${MYSQL_PASSWORD}
-          DOCKERHUB_USER=${DOCKERHUB_USER}
-          TAG=${TAG}
-          EOF
-
-      - name: Build images
-        run: docker compose build --pull
-
-      - name: Start stack
-        run: docker compose up -d
-
-      - name: Wait for healthy services
-        run: |
-          set -euo pipefail
-          services=(its-traefik its-db its-api its-web its-adminer)
-          for svc in "${services[@]}"; do
-            echo "::group::Waiting for $svc"
-            for i in {1..60}; do
-              status=$(docker inspect --format='{{.State.Health.Status}}' "$svc" 2>/dev/null || echo "starting")
-              echo "  [$i] $svc -> $status"
-              if [ "$status" = "healthy" ]; then break; fi
-              if [ "$i" -eq 60 ]; then
-                echo "::error::$svc non e' diventato healthy"
-                docker compose logs "$svc" | tail -100
-                exit 1
-              fi
-              sleep 2
-            done
-            echo "::endgroup::"
-          done
-
-      - name: Test route its-web.traefik.me
-        run: |
-          curl --fail --show-error --silent \
-            --resolve its-web.traefik.me:80:127.0.0.1 \
-            -H "Host: its-web.traefik.me" \
-            http://127.0.0.1/ | grep -q "ITS Project"
-
-      - name: Test route its-api.traefik.me
-        run: |
-          resp=$(curl --fail --show-error --silent \
-            --resolve its-api.traefik.me:80:127.0.0.1 \
-            -H "Host: its-api.traefik.me" \
-            http://127.0.0.1/health)
-          echo "API /health -> $resp"
-          echo "$resp" | grep -q '"status":"ok"'
-          echo "$resp" | grep -q '"db":"up"'
-
-      - name: Test CRUD its-api.traefik.me /api/items
-        run: |
-          # GET items iniziali
-          curl --fail --silent \
-            -H "Host: its-api.traefik.me" \
-            http://127.0.0.1/api/items | grep -q "Primo item"
-
-          # POST nuovo item
-          created=$(curl --fail --silent \
-            -H "Host: its-api.traefik.me" \
-            -H "Content-Type: application/json" \
-            -X POST -d '{"name":"ci-test"}' \
-            http://127.0.0.1/api/items)
-          echo "Created: $created"
-          echo "$created" | grep -q '"name":"ci-test"'
-
-      - name: Test route its-db.traefik.me (Adminer)
-        run: |
-          curl --fail --show-error --silent \
-            -H "Host: its-db.traefik.me" \
-            http://127.0.0.1/ | grep -qi "adminer"
-
-      - name: Dump logs on failure
-        if: failure()
-        run: docker compose logs --no-color
-
-      - name: Tear down
-        if: always()
-        run: docker compose down -v
-
-  # ---------------------------------------------------------------------------
-  # 2. Build & push su Docker Hub (solo su push a main, se secret presenti)
-  # ---------------------------------------------------------------------------
-  push:
-    name: Push to Docker Hub
-    needs: build-and-test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Check Docker Hub secrets
-        id: check
-        run: |
-          if [ -n "${{ secrets.DOCKERHUB_USERNAME }}" ] && [ -n "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::DOCKERHUB_USERNAME / DOCKERHUB_TOKEN non configurati - skip push"
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Log in to Docker Hub
-        if: steps.check.outputs.configured == 'true'
+      - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build & push API
-        if: steps.check.outputs.configured == 'true'
+      - name: Build and push
         uses: docker/build-push-action@v6
         with:
-          context: ./api
+          context: ./API
           push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/its-api:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/its-api:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/its-api:latestgit add .
 
-      - name: Build & push Web
-        if: steps.check.outputs.configured == 'true'
-        uses: docker/build-push-action@v6
+  upload-artifact:
+    name: Upload docker-compose artifact
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate docker-compose.yml
+        run: |
+          mkdir -p stack-artifact-from-pipeline
+          echo "$DOCKER_COMPOSE" > stack-artifact-from-pipeline/docker-compose.yml
+          echo "docker-compose.yml generato correttamente"
+        env:
+          DOCKER_COMPOSE: ${{ vars.DOCKER_COMPOSE }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          context: ./web
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/its-web:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/its-web:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          name: docker-compose-stack
+          path: stack-artifact-from-pipeline/
